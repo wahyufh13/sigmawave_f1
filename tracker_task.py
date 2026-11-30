@@ -75,19 +75,33 @@ def iou(a, b):
 
 
 class Tracker:
-    def __init__(self, iou_thresh=0.3, max_age=3):
-        self.tracks = {}       # track_id -> last box
+    """IoU tracker with constant-velocity prediction and global assignment.
+
+    Each track keeps its last matched box and a smoothed velocity. Every
+    frame the box is moved by the velocity before computing IoU, so a fast
+    object (up to ~10 px/frame here) still overlaps its own prediction, and
+    a track that coasts through a missed frame keeps moving with its object.
+    """
+
+    def __init__(self, iou_thresh=0.3, max_age=3, vel_alpha=0.5):
+        self.tracks = {}       # track_id -> predicted box for this frame
+        self.vel = {}          # track_id -> smoothed (vx, vy) per frame
         self.missed = {}       # track_id -> consecutive frames without a match
         self.next_id = 0
         self.iou_thresh = iou_thresh
         self.max_age = max_age
+        self.vel_alpha = vel_alpha
 
     def update(self, dets):
         out_ids = [None] * len(dets)
         track_ids = list(self.tracks.keys())
 
-        # Build the full IoU cost matrix between every track and every
-        # detection, every frame, in plain Python.
+        # Predict: move every track by its velocity before matching.
+        for tid in track_ids:
+            x, y, w, h = self.tracks[tid]
+            vx, vy = self.vel[tid]
+            self.tracks[tid] = (x + vx, y + vy, w, h)
+
         cost = []
         for tid in track_ids:
             tbox = self.tracks[tid]
@@ -119,14 +133,27 @@ class Tracker:
             if tid not in used_tracks:
                 self.missed[tid] += 1
                 if self.missed[tid] > self.max_age:
-                    del self.tracks[tid]
-                    del self.missed[tid]
+                    del self.tracks[tid], self.vel[tid], self.missed[tid]
+
+        a = self.vel_alpha
         for di, d in enumerate(dets):
-            if out_ids[di] is None:
-                out_ids[di] = self.next_id
+            tid = out_ids[di]
+            if tid is None:
+                tid = out_ids[di] = self.next_id
                 self.next_id += 1
-            self.tracks[out_ids[di]] = d
-            self.missed[out_ids[di]] = 0
+                self.vel[tid] = (0.0, 0.0)
+            else:
+                # Update velocity from the jump between prediction and match.
+                # The prediction already includes the old velocity, so the
+                # innovation spread over the gap corrects it.
+                gap = self.missed[tid] + 1
+                px, py = self.tracks[tid][:2]
+                vx, vy = self.vel[tid]
+                vx += a * (d[0] - px) / gap
+                vy += a * (d[1] - py) / gap
+                self.vel[tid] = (vx, vy)
+            self.tracks[tid] = d
+            self.missed[tid] = 0
         return out_ids
 
 
