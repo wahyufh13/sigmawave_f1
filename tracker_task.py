@@ -1,0 +1,147 @@
+"""
+Sigmawave AI - Senior CV Engineer Assessment
+Section F1 (Practical: Optimise / Fix)
+
+A small, self-contained multi-object tracking pipeline.
+
+It runs a (mock) detector over a synthetic multi-object scene and a greedy
+IoU tracker that assigns identities across frames, then reports two things:
+
+    1. ID switches  - how often an object's identity flips over time
+                      (lower is better; this reflects tracking CORRECTNESS)
+    2. Throughput   - frames per second (higher is better; PERFORMANCE)
+
+The detector is intentionally mocked (no model weights, no GPU) so the kit
+runs anywhere with only numpy. Your job is NOT to build a detector - it is to
+make this tracker correct and fast. See README.md.
+
+Run:
+    python tracker_task.py
+    python tracker_task.py --objects 80 --frames 1200   # heavier load
+"""
+import argparse
+import time
+import numpy as np
+
+
+# --------------------------------------------------------------------------
+# Scene generation (ground truth). Do not change - this is the fixed problem.
+# --------------------------------------------------------------------------
+def make_scene(num_objects, num_frames, width=1920, height=1080, seed=0):
+    rng = np.random.default_rng(seed)
+    pos = rng.uniform([0, 0], [width, height], size=(num_objects, 2))
+    vel = rng.uniform(-7, 7, size=(num_objects, 2))
+    size = rng.uniform(40, 90, size=(num_objects, 2))
+    frames = []
+    for _ in range(num_frames):
+        pos += vel
+        for d, limit in ((0, width), (1, height)):
+            out = (pos[:, d] < 0) | (pos[:, d] > limit)
+            vel[out, d] *= -1
+        pos[:, 0] = np.clip(pos[:, 0], 0, width)
+        pos[:, 1] = np.clip(pos[:, 1], 0, height)
+        frames.append([(i, (pos[i, 0], pos[i, 1], size[i, 0], size[i, 1]))
+                       for i in range(num_objects)])
+    return frames
+
+
+# --------------------------------------------------------------------------
+# Mock detector. Emits boxes WITHOUT identities (as a real detector would),
+# with position jitter and occasional single-frame misses (occlusion).
+# Keeps a hidden ground-truth id per detection, used ONLY for evaluation.
+# --------------------------------------------------------------------------
+def detect(frame_objs, rng, drop_prob=0.04, jitter=3.0):
+    dets, gt_ids = [], []
+    for gid, (x, y, w, h) in frame_objs:
+        if rng.random() < drop_prob:
+            continue  # brief miss / occlusion this frame
+        dets.append((x + rng.normal(0, jitter), y + rng.normal(0, jitter), w, h))
+        gt_ids.append(gid)
+    return dets, gt_ids
+
+
+def iou(a, b):
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    ax1, ay1, ax2, ay2 = ax - aw / 2, ay - ah / 2, ax + aw / 2, ay + ah / 2
+    bx1, by1, bx2, by2 = bx - bw / 2, by - bh / 2, bx + bw / 2, by + bh / 2
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    return inter / union if union > 0 else 0.0
+
+
+class Tracker:
+    def __init__(self, iou_thresh=0.3):
+        self.tracks = {}       # track_id -> last box
+        self.next_id = 0
+        self.iou_thresh = iou_thresh
+
+    def update(self, dets):
+        out_ids = [None] * len(dets)
+        track_ids = list(self.tracks.keys())
+
+        # Build the full IoU cost matrix between every track and every
+        # detection, every frame, in plain Python.
+        cost = []
+        for tid in track_ids:
+            tbox = self.tracks[tid]
+            row = []
+            for d in dets:
+                row.append(iou(tbox, d))
+            cost.append(row)
+
+        used_tracks = set()
+        for di in range(len(dets)):
+            for ti, tid in enumerate(track_ids):
+                if tid in used_tracks:
+                    continue
+                if cost[ti][di] >= self.iou_thresh:
+                    out_ids[di] = tid
+                    used_tracks.add(tid)
+                    break
+
+        new_tracks = {}
+        for di, d in enumerate(dets):
+            if out_ids[di] is None:
+                out_ids[di] = self.next_id
+                self.next_id += 1
+            new_tracks[out_ids[di]] = d
+        self.tracks = new_tracks
+        return out_ids
+
+
+def run(num_objects, num_frames, seed):
+    frames = make_scene(num_objects, num_frames, seed=seed)
+    rng = np.random.default_rng(seed + 123)
+    tracker = Tracker()
+    last_track_for_gt = {}
+    id_switches = 0
+
+    t0 = time.perf_counter()
+    for frame_objs in frames:
+        dets, gt_ids = detect(frame_objs, rng)
+        out_ids = tracker.update(dets)
+        for gid, tid in zip(gt_ids, out_ids):
+            if gid in last_track_for_gt and last_track_for_gt[gid] != tid:
+                id_switches += 1
+            last_track_for_gt[gid] = tid
+    dt = time.perf_counter() - t0
+
+    fps = num_frames / dt if dt > 0 else float("inf")
+    print(f"frames={num_frames}  objects={num_objects}")
+    print(f"ID switches : {id_switches}")
+    print(f"time        : {dt:.2f} s")
+    print(f"throughput  : {fps:.1f} FPS")
+    return id_switches, fps
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--objects", type=int, default=60)
+    ap.add_argument("--frames", type=int, default=900)
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+    run(args.objects, args.frames, args.seed)
