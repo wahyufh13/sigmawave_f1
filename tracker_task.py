@@ -22,6 +22,7 @@ Run:
 import argparse
 import time
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 
 # --------------------------------------------------------------------------
@@ -95,15 +96,20 @@ class Tracker:
                 row.append(iou(tbox, d))
             cost.append(row)
 
+        # BUG FIX 2: the original loop gave each detection the FIRST track
+        # (in dict order) whose IoU passed the threshold, not the best one.
+        # When two objects are close, a detection can take its neighbour's
+        # track, and the neighbour then gets a new id or a stolen one.
+        # Solve the assignment globally (Hungarian, maximise total IoU) and
+        # reject pairs below the threshold afterwards.
         used_tracks = set()
-        for di in range(len(dets)):
-            for ti, tid in enumerate(track_ids):
-                if tid in used_tracks:
-                    continue
-                if cost[ti][di] >= self.iou_thresh:
-                    out_ids[di] = tid
-                    used_tracks.add(tid)
-                    break
+        if track_ids and dets:
+            iou_m = np.asarray(cost)
+            rows, cols = linear_sum_assignment(-iou_m)
+            for ti, di in zip(rows, cols):
+                if iou_m[ti, di] >= self.iou_thresh:
+                    out_ids[di] = track_ids[ti]
+                    used_tracks.add(track_ids[ti])
 
         # BUG FIX 1: the original rebuilt self.tracks from this frame's
         # detections only, so a track whose object was missed for a single
