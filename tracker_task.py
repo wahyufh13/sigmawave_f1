@@ -74,87 +74,96 @@ def iou(a, b):
     return inter / union if union > 0 else 0.0
 
 
+def iou_matrix(a, b):
+    """Vectorised IoU between every row of a (N,4) and b (M,4), boxes as
+    (cx, cy, w, h). Same formula as iou() above, computed for all pairs."""
+    a1 = a[:, None, :2] - a[:, None, 2:] / 2          # (N,1,2) top-left
+    a2 = a[:, None, :2] + a[:, None, 2:] / 2          # (N,1,2) bottom-right
+    b1 = b[None, :, :2] - b[None, :, 2:] / 2          # (1,M,2)
+    b2 = b[None, :, :2] + b[None, :, 2:] / 2
+    wh = np.clip(np.minimum(a2, b2) - np.maximum(a1, b1), 0.0, None)
+    inter = wh[..., 0] * wh[..., 1]
+    area_a = a[:, 2] * a[:, 3]
+    area_b = b[:, 2] * b[:, 3]
+    union = area_a[:, None] + area_b[None, :] - inter
+    return np.where(union > 0, inter / np.where(union > 0, union, 1.0), 0.0)
+
+
 class Tracker:
     """IoU tracker with constant-velocity prediction and global assignment.
 
-    Each track keeps its last matched box and a smoothed velocity. Every
-    frame the box is moved by the velocity before computing IoU, so a fast
-    object (up to ~10 px/frame here) still overlaps its own prediction, and
-    a track that coasts through a missed frame keeps moving with its object.
+    Track state lives in numpy arrays (one row per track) so prediction, the
+    IoU matrix and the state update are each a few vectorised operations
+    instead of a Python call per track-detection pair.
+
+    Correctness fixes relative to the original kit:
+      1. Unmatched tracks are kept alive for max_age frames. The original
+         dropped any track not matched in the current frame, so a single
+         missed detection always produced an ID switch.
+      2. Association is a global optimal assignment (Hungarian on IoU). The
+         original gave each detection the first track above the threshold,
+         in dict order, so neighbours stole each other's ids.
+      3. Matching uses a constant-velocity prediction of each box instead of
+         the stale box from the last frame the object was seen.
     """
 
     def __init__(self, iou_thresh=0.3, max_age=3, vel_alpha=0.5):
-        self.tracks = {}       # track_id -> predicted box for this frame
-        self.vel = {}          # track_id -> smoothed (vx, vy) per frame
-        self.missed = {}       # track_id -> consecutive frames without a match
-        self.next_id = 0
         self.iou_thresh = iou_thresh
         self.max_age = max_age
         self.vel_alpha = vel_alpha
+        self.next_id = 0
+        self.ids = np.empty(0, dtype=np.int64)       # (N,)
+        self.boxes = np.empty((0, 4))                # (N,4) cx, cy, w, h
+        self.vel = np.empty((0, 2))                  # (N,2) px per frame
+        self.missed = np.empty(0, dtype=np.int64)    # (N,) frames since match
 
     def update(self, dets):
-        out_ids = [None] * len(dets)
-        track_ids = list(self.tracks.keys())
+        D = np.asarray(dets, dtype=float).reshape(-1, 4)
+        n_det, n_trk = len(D), len(self.ids)
 
-        # Predict: move every track by its velocity before matching.
-        for tid in track_ids:
-            x, y, w, h = self.tracks[tid]
-            vx, vy = self.vel[tid]
-            self.tracks[tid] = (x + vx, y + vy, w, h)
+        # 1) predict
+        self.boxes[:, :2] += self.vel
 
-        cost = []
-        for tid in track_ids:
-            tbox = self.tracks[tid]
-            row = []
-            for d in dets:
-                row.append(iou(tbox, d))
-            cost.append(row)
+        # 2) associate: Hungarian on IoU, then gate by threshold
+        det_track = np.full(n_det, -1, dtype=np.int64)   # row index into tracks
+        matched = np.zeros(n_trk, dtype=bool)
+        if n_trk and n_det:
+            m = iou_matrix(self.boxes, D)
+            rows, cols = linear_sum_assignment(m, maximize=True)
+            keep = m[rows, cols] >= self.iou_thresh
+            rows, cols = rows[keep], cols[keep]
+            det_track[cols] = rows
+            matched[rows] = True
 
-        # BUG FIX 2: the original loop gave each detection the FIRST track
-        # (in dict order) whose IoU passed the threshold, not the best one.
-        # When two objects are close, a detection can take its neighbour's
-        # track, and the neighbour then gets a new id or a stolen one.
-        # Solve the assignment globally (Hungarian, maximise total IoU) and
-        # reject pairs below the threshold afterwards.
-        used_tracks = set()
-        if track_ids and dets:
-            iou_m = np.asarray(cost)
-            rows, cols = linear_sum_assignment(-iou_m)
-            for ti, di in zip(rows, cols):
-                if iou_m[ti, di] >= self.iou_thresh:
-                    out_ids[di] = track_ids[ti]
-                    used_tracks.add(track_ids[ti])
+            # 3) update matched tracks: velocity from the innovation, spread
+            #    over the number of frames since the last match
+            gap = (self.missed[rows] + 1)[:, None]
+            self.vel[rows] += self.vel_alpha * (D[cols, :2] - self.boxes[rows, :2]) / gap
+            self.boxes[rows] = D[cols]
+            self.missed[rows] = 0
 
-        # BUG FIX 1: the original rebuilt self.tracks from this frame's
-        # detections only, so a track whose object was missed for a single
-        # frame was deleted and the object got a brand-new id on its next
-        # detection. Keep unmatched tracks alive for up to max_age frames.
-        for tid in track_ids:
-            if tid not in used_tracks:
-                self.missed[tid] += 1
-                if self.missed[tid] > self.max_age:
-                    del self.tracks[tid], self.vel[tid], self.missed[tid]
+        # 4) age unmatched tracks, delete the ones that coasted too long
+        self.missed[~matched] += 1
+        alive = self.missed <= self.max_age
+        remap = np.cumsum(alive) - 1                  # old row -> new row
+        self.ids, self.boxes = self.ids[alive], self.boxes[alive]
+        self.vel, self.missed = self.vel[alive], self.missed[alive]
+        has = det_track >= 0
+        det_track[has] = remap[det_track[has]]        # matched rows are alive
 
-        a = self.vel_alpha
-        for di, d in enumerate(dets):
-            tid = out_ids[di]
-            if tid is None:
-                tid = out_ids[di] = self.next_id
-                self.next_id += 1
-                self.vel[tid] = (0.0, 0.0)
-            else:
-                # Update velocity from the jump between prediction and match.
-                # The prediction already includes the old velocity, so the
-                # innovation spread over the gap corrects it.
-                gap = self.missed[tid] + 1
-                px, py = self.tracks[tid][:2]
-                vx, vy = self.vel[tid]
-                vx += a * (d[0] - px) / gap
-                vy += a * (d[1] - py) / gap
-                self.vel[tid] = (vx, vy)
-            self.tracks[tid] = d
-            self.missed[tid] = 0
-        return out_ids
+        # 5) new tracks for unmatched detections
+        new = np.flatnonzero(~has)
+        if len(new):
+            new_ids = np.arange(self.next_id, self.next_id + len(new))
+            self.next_id += len(new)
+            start = len(self.ids)
+            self.ids = np.concatenate([self.ids, new_ids])
+            self.boxes = np.vstack([self.boxes, D[new]])
+            self.vel = np.vstack([self.vel, np.zeros((len(new), 2))])
+            self.missed = np.concatenate([self.missed, np.zeros(len(new), dtype=np.int64)])
+            det_track[new] = np.arange(start, start + len(new))
+
+        return self.ids[det_track].tolist()
 
 
 def run(num_objects, num_frames, seed):
