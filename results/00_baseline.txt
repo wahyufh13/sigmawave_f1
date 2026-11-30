@@ -1,0 +1,8 @@
+module: baseline.tracker_task_original
+load           seed   ID sw   loop FPS  tracker FPS
+60x900           0    2124      159.3        163.1
+60x900           1    2214      157.7        161.6
+60x900           2    2242      164.9        168.7
+80x1200          0    3825       92.4         94.0
+80x1200          1    3978       96.1         97.8
+80x1200          2    3906       95.9         97.5

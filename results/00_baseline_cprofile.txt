@@ -1,0 +1,16 @@
+frames=900  objects=60
+ID switches : 2124
+time        : 12.46 s
+throughput  : 72.3 FPS
+         24218716 function calls (24216548 primitive calls) in 12.630 seconds
+
+   Ordered by: internal time
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+  2987137    7.653    0.000   10.140    0.000 tracker_task.py:63(iou)
+      900    1.671    0.002   12.265    0.014 tracker_task.py:82(update)
+ 11948773    1.650    0.000    1.650    0.000 {built-in method builtins.max}
+  5981116    0.837    0.000    0.837    0.000 {built-in method builtins.min}
+  3145996    0.460    0.000    0.460    0.000 {method 'append' of 'list' objects}
+      900    0.148    0.000    0.163    0.000 tracker_task.py:53(detect)
+        1    0.055    0.055    0.077    0.077 tracker_task.py:30(make_scene)

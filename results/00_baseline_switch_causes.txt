@@ -1,0 +1,6 @@
+module=tracker_task objects=60 frames=900 seed=0
+ID switches: 2124
+  after_miss   1951  (91.9%)
+  new_id         85  (4.0%)
+  swap           88  (4.1%)
+  other           0  (0.0%)
