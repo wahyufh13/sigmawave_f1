@@ -107,7 +107,7 @@ class Tracker:
          the stale box from the last frame the object was seen.
     """
 
-    def __init__(self, iou_thresh=0.3, max_age=3, vel_alpha=0.5):
+    def __init__(self, iou_thresh=0.1, max_age=5, vel_alpha=0.1):
         self.iou_thresh = iou_thresh
         self.max_age = max_age
         self.vel_alpha = vel_alpha

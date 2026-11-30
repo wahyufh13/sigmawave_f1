@@ -1,0 +1,24 @@
+tuning seeds 0-2, both loads, total ID switches
+  current default {'iou_thresh': 0.3, 'max_age': 3, 'vel_alpha': 0.5}: 519
+    313  {'iou_thresh': 0.1, 'max_age': 5, 'vel_alpha': 0.3}
+    313  {'iou_thresh': 0.1, 'max_age': 8, 'vel_alpha': 0.3}
+    315  {'iou_thresh': 0.1, 'max_age': 3, 'vel_alpha': 0.3}
+    318  {'iou_thresh': 0.2, 'max_age': 5, 'vel_alpha': 0.3}
+    318  {'iou_thresh': 0.2, 'max_age': 8, 'vel_alpha': 0.3}
+    320  {'iou_thresh': 0.2, 'max_age': 3, 'vel_alpha': 0.3}
+    338  {'iou_thresh': 0.1, 'max_age': 2, 'vel_alpha': 0.3}
+    343  {'iou_thresh': 0.2, 'max_age': 2, 'vel_alpha': 0.3}
+held-out seeds 3-5:
+  default: 415
+  best   : 234  {'iou_thresh': 0.1, 'max_age': 5, 'vel_alpha': 0.3}
+
+follow-up (alpha was best at the edge of the grid), iou_thresh=0.1, max_age=5:
+  vel_alpha  tuning seeds 0-2  held-out seeds 3-5
+  0.05       237               185
+  0.10       225               189   <- chosen (best on tuning seeds)
+  0.20       255               205
+  0.30       313               234
+
+remaining switches (60x900, seed 0, chosen params): 14, and 13 of them happen
+while the object overlaps another ground-truth object with IoU > 0.5, i.e.
+two boxes almost on top of each other. Box-only matching cannot tell them apart.
