@@ -74,10 +74,12 @@ def iou(a, b):
 
 
 class Tracker:
-    def __init__(self, iou_thresh=0.3):
+    def __init__(self, iou_thresh=0.3, max_age=3):
         self.tracks = {}       # track_id -> last box
+        self.missed = {}       # track_id -> consecutive frames without a match
         self.next_id = 0
         self.iou_thresh = iou_thresh
+        self.max_age = max_age
 
     def update(self, dets):
         out_ids = [None] * len(dets)
@@ -103,13 +105,22 @@ class Tracker:
                     used_tracks.add(tid)
                     break
 
-        new_tracks = {}
+        # BUG FIX 1: the original rebuilt self.tracks from this frame's
+        # detections only, so a track whose object was missed for a single
+        # frame was deleted and the object got a brand-new id on its next
+        # detection. Keep unmatched tracks alive for up to max_age frames.
+        for tid in track_ids:
+            if tid not in used_tracks:
+                self.missed[tid] += 1
+                if self.missed[tid] > self.max_age:
+                    del self.tracks[tid]
+                    del self.missed[tid]
         for di, d in enumerate(dets):
             if out_ids[di] is None:
                 out_ids[di] = self.next_id
                 self.next_id += 1
-            new_tracks[out_ids[di]] = d
-        self.tracks = new_tracks
+            self.tracks[out_ids[di]] = d
+            self.missed[out_ids[di]] = 0
         return out_ids
 
 
